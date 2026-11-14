@@ -1,4 +1,7 @@
 # Charred Changelog
+## Unreleased
+ * Fix for issue-41 - `read-csv` on a Reader could return a corrupted last field of a row when a `\r\n` line ending straddled a buffer boundary (regression in 1.043).
+
 ## 1.043
  * JSON number parsing is done in place in the read buffer with Clinger's fast path and the Eisel-Lemire algorithm - double parsing is ~4x faster, integers ~1.4x.  Results are bit-identical to Double/parseDouble; anything the fast path can't handle exactly falls back to the JDK.
  * JSON reading avoids allocations for true/false/null and redundant whitespace scans for array elements.

@@ -166,7 +166,12 @@ public final class CSVReader {
 	  reader.position(pos + 1);
 	  return EOL;
 	} else if (curChar == '\r') {
-	  endField(sb, buffer, startpos, pos);
+	  //Peeking past a \r at the end of the buffer moves to the next buffer, after which
+	  //an async reader may refill this one - so the field must be copied, not referenced.
+	  if (pos + 1 < len)
+	    endField(sb, buffer, startpos, pos);
+	  else
+	    sb.append(buffer, startpos, pos);
 	  if (reader.readFrom(pos+1) != '\n') {
 	    reader.unread();
 	  }

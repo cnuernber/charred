@@ -280,3 +280,14 @@ data" :comment-char \#))))
 
 (deftest escape-at-eof-inside-quote
   (is (thrown? java.io.EOFException (read-csv "a,\"b\\" :escape \\))))
+
+
+(deftest crlf-at-buffer-end-async
+  ;;Each row's \r is the last char of a buffer; the field must not reference a
+  ;;buffer the async reader has already refilled (issue #41).
+  (let [bufsize 64
+        cell (fn [i] (let [s (str "v" i)] (apply str s (repeat (- bufsize 2 (count s)) "z"))))
+        data (apply str "X" (map #(str (cell %) "\r\n") (range 2000)))
+        expected (read-csv data)]
+    (dotimes [_ 10]
+      (is (= expected (read-csv (java.io.StringReader. data) :bufsize bufsize))))))
