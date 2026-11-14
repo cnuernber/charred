@@ -267,8 +267,9 @@
 
 
 (defn read-csv-supplier
-  "Read a csv into a row supplier.  Parse algorithm the same as clojure.data.csv although
-  this returns a java.util.function.Supplier which also implements AutoCloseable as well as
+  "Read a csv into a row supplier.  Parse algorithm the same as clojure.data.csv except that
+  rows beginning with `#` are treated as comments and dropped by default - see `:comment-char`.
+  This returns a java.util.function.Supplier which also implements AutoCloseable as well as
   `clojure.lang.Seqable` and `clojure.lang.IReduce`.
 
   The supplier returned derives from AutoCloseable and it will terminate the reading and
@@ -293,6 +294,8 @@
      isn't preferred
   * `:comment-char` - Defaults to #.  Rows beginning with character are discarded with no
     further processing.  Setting the comment-char to nil or `(char 0)` disables comment lines.
+    Note this differs from [[read-csv]] and most other csv readers which have no comment lines -
+    if a data row may begin with `#` (e.g. a name column) set this to nil.
   * `:trim-leading-whitespace?` - When true, leading spaces and tabs are ignored.  Defaults
      to true.
   * `:trim-trailing-whitespace?` - When true, trailing spaces and tabs are ignored.  Defaults

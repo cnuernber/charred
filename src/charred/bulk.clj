@@ -104,7 +104,8 @@
   Options:
 
   * `:header?` - When true, the header row will be returned as the first row
-    of each batch.  Defaults to true.
+    of each batch.  Defaults to true.  Note this means summing batch counts
+    counts the header once per batch - use `false` when counting rows.
   * `:csv-load-thread-name` - When not nil, perform the csv parsing in a separate
      thread named `:csv-load-thread-name`.
   * `:csv-load-queue-depth` - Queue depth used for each batch of rows.  Defaults to 4.
