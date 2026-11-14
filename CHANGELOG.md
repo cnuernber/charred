@@ -1,5 +1,5 @@
 # Charred Changelog
-## Unreleased
+## 1.044
  * Fix for issue-41 - `read-csv` on a Reader could return a corrupted last field of a row when a `\r\n` line ending straddled a buffer boundary (regression in 1.043).
 
 ## 1.043
