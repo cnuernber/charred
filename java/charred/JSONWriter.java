@@ -8,10 +8,14 @@ import java.math.BigInteger;
 import java.math.BigDecimal;
 import java.util.Iterator;
 import java.util.function.BiConsumer;
+import java.util.function.Function;
 
 import java.util.List;
 import java.util.Map;
+import clojure.lang.AFn;
+import clojure.lang.IKVReduce;
 import clojure.lang.Ratio;
+import clojure.lang.Util;
 
 
 public class JSONWriter implements AutoCloseable, Flushable {
@@ -25,6 +29,7 @@ public class JSONWriter implements AutoCloseable, Flushable {
   public final String indentStr;
   public final BiConsumer<JSONWriter,Object> objConsumer;
   final CharBuffer charBuffer;
+  private KVMapWriter kvMapWriter;
   public JSONWriter(Writer _w,
 		    boolean _escapeJSSep,
 		    boolean _escapeSlash,
@@ -98,40 +103,68 @@ public class JSONWriter implements AutoCloseable, Flushable {
 
   public void writeString(CharSequence data) throws IOException {
     final int dlen = data.length();
+    final boolean escSlash = escapeSlash;
+    final boolean escUni = escapeUnicode;
+    final boolean escJS = escapeJSSep;
     int idx = 0;
 
     while (idx < dlen) {
       final char c = data.charAt(idx);
-      final int cInt = (int) c;
-
-      if (cInt >= 32 && cInt < 128
-          && cInt != 34 // "
-          && cInt != 92 // \
-          && cInt != 47 // /
-        ) {
-        ++idx;
-      } else {
+      if (c < 128) {
+        if (c < 32 || c == '"' || c == '\\' || (escSlash && c == '/'))
+          break;
+      } else if (escUni || (escJS && (c == 8232 || c == 8233))) {
         break;
       }
+      ++idx;
     }
 
     final UnsyncBufferedWriter writer = bw;
     //Common case - nothing to escape so write the string straight through.
-    if (idx == dlen && data instanceof String) {
-      writer.write('"');
-      writer.write((String)data);
-      writer.write('"');
+    if (idx == dlen) {
+      if (data instanceof String) {
+        writer.writeQuoted((String)data);
+      } else {
+        writer.write('"');
+        writer.writeCharSequence(data, 0, dlen);
+        writer.write('"');
+      }
       return;
     }
-    final CharBuffer cb = charBuffer();
-    cb.append('"');
-    cb.append(data.subSequence(0, idx));
-
-    writeStringFallback(cb,data.subSequence(idx, dlen));
-
-    cb.append('"');
-
-    writeBuffer(writer,cb);
+    writer.write('"');
+    if (idx > 0)
+      writer.writeCharSequence(data, 0, idx);
+    int runStart = idx;
+    for (; idx < dlen; ++idx) {
+      final char c = data.charAt(idx);
+      if (c < 128) {
+        if (c >= 32 && c != '"' && c != '\\' && !(escSlash && c == '/'))
+          continue;
+      } else if (!escUni && !(escJS && (c == 8232 || c == 8233))) {
+        continue;
+      }
+      if (idx > runStart)
+        writer.writeCharSequence(data, runStart, idx);
+      switch (c) {
+      case '\\':
+      case '"':
+      case '/':
+        writer.writeEscape(c);
+        break;
+      case '\f': writer.writeEscape('f'); break;
+      case '\n': writer.writeEscape('n'); break;
+      case '\r': writer.writeEscape('r'); break;
+      case '\b': writer.writeEscape('b'); break;
+      case '\t': writer.writeEscape('t'); break;
+      default:
+        writer.writeHexEscape(c);
+        break;
+      }
+      runStart = idx + 1;
+    }
+    if (dlen > runStart)
+      writer.writeCharSequence(data, runStart, dlen);
+    writer.write('"');
   }
 
   public void writeNumber(Number n) throws Exception {
@@ -166,10 +199,10 @@ public class JSONWriter implements AutoCloseable, Flushable {
     if (indent == 0 || indentStr == null)
       return;
     if (indent == 1)
-      w.write(indentStr);
+      bw.write(indentStr);
     else {
       for(int idx = 0; idx < indent; ++idx)
-	w.write(indentStr);
+	bw.write(indentStr);
     }
   }
   public void writeObject(Object obj) throws Exception {
@@ -179,13 +212,13 @@ public class JSONWriter implements AutoCloseable, Flushable {
     } else if (obj instanceof Number) {
       writeNumber((Number)obj);
     } else if (obj == null) {
-      w.write("null");
+      bw.writeNull();
     }
     else if (obj instanceof Boolean) {
       if ((Boolean)obj)
-	w.write("true");
+	bw.writeTrue();
       else
-	w.write("false");
+	bw.writeFalse();
     } else {
       //We bail here to the consumer so we can do things like stringify keywords and such.
       //Thus we accept a very small hit to perf in the case where that isn't necessary.
@@ -194,59 +227,136 @@ public class JSONWriter implements AutoCloseable, Flushable {
   }
   public void writeArray(Iterator<Object> iter) throws Exception {
     ++indent;
-    w.write('[');
+    bw.write('[');
     boolean first = true;
     for(boolean c = iter.hasNext(); c; c = iter.hasNext() ) {
       if(!first)
-	w.write(',');
+	bw.write(',');
       first = false;
       writeObject(iter.next());
     }
-    w.write(']');
+    bw.write(']');
+    --indent;
+  }
+  public void writeList(List<?> list) throws Exception {
+    ++indent;
+    bw.write('[');
+    final int n = list.size();
+    for (int i = 0; i < n; ++i) {
+      if (i != 0)
+	bw.write(',');
+      writeObject(list.get(i));
+    }
+    bw.write(']');
     --indent;
   }
   public void writeMap(Iterator<Map.Entry> iter) throws Exception {
+    writeMap(iter, null);
+  }
+  public void writeMap(Iterator<Map.Entry> iter, Function<Object,Object> keyFn) throws Exception {
     final boolean hasIndent = indentStr != null;
     if (hasIndent) {
-      if (indent != 0) w.write('\n');
+      if (indent != 0) bw.write('\n');
       writeIndent();
     }
-    w.write('{');
+    bw.write('{');
     ++indent;
     boolean first = true;
     for (boolean c = iter.hasNext(); c; c = iter.hasNext()) {
       Map.Entry val = iter.next();
-      Object k = val.getKey();
+      final Object k = val.getKey();
+      final Object key = k != null && keyFn != null ? keyFn.apply(k) : k;
       Object v = val.getValue();
-      if (! (k instanceof String) )
-	  k = String.valueOf(k);
       if (!first) {
-	w.write(",");
+	bw.write(',');
       }
       if(hasIndent) {
-	w.write('\n');
+	bw.write('\n');
 	writeIndent();
       }
       first = false;
-      writeString((String)k);
+      writeString(String.valueOf(key));
       if(hasIndent)
-	w.write(": ");
+	bw.writeColonSpace();
       else
-	w.write(":");
+	bw.write(':');
       writeObject(v);
     }
     --indent;
     if (hasIndent && !first) {
-      w.write('\n');
+      bw.write('\n');
       writeIndent();
     }
-    w.write('}');
+    bw.write('}');
   }
+
+  private final class KVMapWriter extends AFn {
+    Function<Object,Object> keyFn;
+
+    @Override
+    public Object invoke(Object firstObj, Object k, Object v) {
+      try {
+        final boolean hasIndent = indentStr != null;
+        final Object key = k != null && keyFn != null ? keyFn.apply(k) : k;
+        if (firstObj == Boolean.FALSE) {
+          bw.write(',');
+        }
+        if (hasIndent) {
+          bw.write('\n');
+          writeIndent();
+        }
+        writeString(String.valueOf(key));
+        if (hasIndent)
+          bw.writeColonSpace();
+        else
+          bw.write(':');
+        writeObject(v);
+        return Boolean.FALSE;
+      } catch (Exception e) {
+        throw Util.sneakyThrow(e);
+      }
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  public void writeKVMap(IKVReduce map, Function<Object,Object> keyFn) throws Exception {
+    if (indent >= 64 && map instanceof Iterable) {
+      writeMap(((Iterable<Map.Entry>)map).iterator(), keyFn);
+      return;
+    }
+    final boolean hasIndent = indentStr != null;
+    if (hasIndent) {
+      if (indent != 0) bw.write('\n');
+      writeIndent();
+    }
+    bw.write('{');
+    ++indent;
+    KVMapWriter writer = kvMapWriter;
+    if (writer == null) {
+      writer = new KVMapWriter();
+      kvMapWriter = writer;
+    }
+    final Function<Object,Object> prevKeyFn = writer.keyFn;
+    writer.keyFn = keyFn;
+    final Object res;
+    try {
+      res = map.kvreduce(writer, Boolean.TRUE);
+    } finally {
+      writer.keyFn = prevKeyFn;
+    }
+    --indent;
+    if (hasIndent && res == Boolean.FALSE) {
+      bw.write('\n');
+      writeIndent();
+    }
+    bw.write('}');
+  }
+
   public void close() throws Exception {
-    w.close();
+    bw.close();
   }
   
   public void flush() throws IOException {
-    w.flush();  
+    bw.flush();
   }
 }

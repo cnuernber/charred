@@ -25,17 +25,18 @@
             [clojure.set :as set])
   (:import [charred CharBuffer CharReader CSVReader CSVReader$RowReader JSONReader
             JSONReader$ObjReader CloseableSupplier CSVWriter JSONWriter
-            JSONReader$ArrayReader CharredException]
+            JSONReader$ArrayReader CharredException UnsyncBufferedWriter]
            [charred.coerce SupplierIterator]
            [java.util.concurrent ArrayBlockingQueue Executors ExecutorService ThreadFactory]
            [java.util.concurrent.atomic AtomicLong]
            [java.lang AutoCloseable]
-           [java.util.function Supplier LongPredicate BiConsumer]
+           [java.util.function Supplier LongPredicate BiConsumer Function]
            [java.util Arrays Iterator NoSuchElementException BitSet List Map Map$Entry Set
-            ArrayList Iterator]
+            ArrayList Collection RandomAccess]
            [java.util.logging Logger Level]
            [java.io Reader StringReader Writer StringWriter]
-           [clojure.lang MapEntry Keyword Symbol Seqable IReduce IReduceInit]
+           [clojure.lang MapEntry Keyword Symbol Seqable IReduce IReduceInit IKVReduce
+            PersistentArrayMap PersistentHashMap]
            [java.sql Date]
            [java.time Instant]))
 
@@ -404,9 +405,16 @@
     (-> (read-csv-supplier input (merge {:profile :immutable :close-reader? false} args))
         (seq))))
 
-(deftype ^:private WriteCSVData [^Writer w
-                                 ^java.util.concurrent.atomic.AtomicLong row-count
-                                 ^CharBuffer cb])
+(definterface ^:private ICSVRowCounter
+  (^long incRows [])
+  (^long rowCount []))
+
+(deftype ^:private WriteCSVData [^UnsyncBufferedWriter w
+                                 ^{:unsynchronized-mutable true :tag long} row-count
+                                 ^CharBuffer cb]
+  ICSVRowCounter
+  (incRows [this] (set! row-count (unchecked-inc row-count)))
+  (rowCount [this] row-count))
 
 
 (defn write-csv-rf
@@ -442,30 +450,49 @@ user> (slurp \"test.csv\")
                        CSVWriter/truePredicate
                        :else
                        (coerce/->predicate quote?-arg)))
-         sep (unchecked-int sep)]
+         sep-int (unchecked-int sep)
+         quote-int (unchecked-int quote)
+         fast-longs? (and (nil? quote?-arg)
+                          (not (== sep-int (int \-)))
+                          (not (== quote-int (int \-)))
+                          (not (<= (int \0) sep-int (int \9)))
+                          (not (<= (int \0) quote-int (int \9))))]
      (fn
-       ([] (WriteCSVData. (io/writer w) (AtomicLong.) (CharBuffer.)))
+       ([]
+        (let [raw-w (io/writer w)
+              bw (if (instance? UnsyncBufferedWriter raw-w)
+                   raw-w
+                   (UnsyncBufferedWriter. raw-w))]
+          (WriteCSVData. bw 0 (CharBuffer.))))
        ([^WriteCSVData ws]
-        (when close-writer?
-          (.close ^Writer (.-w ws)))
-        (.get ^AtomicLong (.-row-count ws)))
+        (let [^UnsyncBufferedWriter bw (.-w ws)]
+          (if close-writer?
+            (.close bw)
+            (.flush bw)))
+        (.rowCount ws))
        ([^WriteCSVData ws row]
-        (reduce (fn [first? field]
-                  (let [field (str field)
-                        ^Writer w (.-w ws)
-                        ^CharBuffer cb (.-cb ws)]
-                    (when-not first? (.write w sep))
-                    (if (.test quote-pred field)
-                      (do
-                        (CSVWriter/quote field quote cb)
-                        (.write w (.buffer cb) 0 (.length cb)))
-                      (.write w field))
-                    false))
-                true
-                row)
-        (.write ^Writer (.-w ws) line-end)
-        (.incrementAndGet ^AtomicLong (.-row-count ws))
-        ws)))))
+        (let [^UnsyncBufferedWriter bw (.-w ws)
+              ^CharBuffer cb (.-cb ws)]
+          (reduce (fn [first? field]
+                    (when-not first? (.write bw sep-int))
+                    (if (and fast-longs?
+                             (or (instance? Long field)
+                                 (instance? Integer field)
+                                 (instance? Short field)
+                                 (instance? Byte field)))
+                      (.writeLong bw (.longValue ^Number field))
+                      (let [field (if (instance? String field) ^String field (str field))]
+                        (if (.test quote-pred field)
+                          (do
+                            (CSVWriter/quote field quote cb)
+                            (.write bw (.buffer cb) 0 (.length cb)))
+                          (.write bw field))))
+                    false)
+                  true
+                  row)
+          (.write bw line-end)
+          (.incRows ws)
+          ws))))))
 
 
 (defn write-csv
@@ -716,19 +743,25 @@ Defaults to toString for types that aren't representable in json."))
   Symbol
   (->json-data [item] (fullname item)))
 
+(def ^{:tag Function
+       :private true} default-key-fn
+  (reify Function
+    (apply [this k]
+      (->json-data k))))
+
 (defn default-object-writer [^JSONWriter w value]
   (let [value (when-not (nil? value) (->json-data value))]
     (cond
+      (instance? Map value)
+      (if (or (instance? PersistentArrayMap value) (instance? PersistentHashMap value))
+        (.writeKVMap w ^IKVReduce value default-key-fn)
+        (.writeMap w (.iterator (.entrySet ^Map value)) default-key-fn))
+      (and (instance? List value) (instance? RandomAccess value))
+      (.writeList w ^List value)
       (or (sequential? value)
           (instance? List value)
-          (.isArray (.getClass ^Object value)))
+          (and (some? value) (.isArray (.getClass ^Object value))))
       (.writeArray w (coerce/->iterator value))
-      (instance? Map value)
-      (.writeMap w (coerce/map-iter (fn [^Map$Entry e]
-                                      (let [k (.getKey e)]
-                                        (MapEntry. (when-not (nil? k) (->json-data k))
-                                                   (.getValue e))))
-                                    (.entrySet ^Map value)))
       :else
       (.writeObject w value))))
 
@@ -785,8 +818,10 @@ Defaults to toString for types that aren't representable in json."))
 (defn write-json-str
   "Write json to a string.  See options for [[write-json]]."
   [data & {:as args}]
-  (let [w (StringWriter.)]
-    (apply write-json w data (apply concat (seq args)))
+  (let [w (StringWriter.)
+        writer-fn (json-writer-fn args)]
+    (with-open [^JSONWriter writer (writer-fn w)]
+      (.writeObject writer data))
     (.toString w)))
 
 
