@@ -139,18 +139,11 @@ public class JSONWriter implements AutoCloseable, Flushable {
       bw.writeLong(n.longValue());
       return;
     }
-    if (n instanceof Ratio)
-      n = ((Ratio)n).doubleValue();
-
-    if (n instanceof Double) {
-      final Double dn = (Double)n;
-      if (!Double.isFinite(dn)) {
-	if (Double.isNaN(dn))
-	  throw new CharredException("JSON encoding error - NAN detected");
-	else
-	  throw new CharredException("JSON encoding error - +/-INF detected");
-      }
-    } else if (n instanceof Float) {
+    if (n instanceof Double || n instanceof Ratio) {
+      DoubleEncoder.write(bw, n.doubleValue());
+      return;
+    }
+    if (n instanceof Float) {
       final Float dn = (Float)n;
       if (!Float.isFinite(dn)) {
 	if (Float.isNaN(dn))
