@@ -15,7 +15,7 @@
         f (api/json-writer-fn nil)
         ^JSONWriter json-writer (f oos)]
     (.flush json-writer)
-    (= true @*did-flush)))
+    (is (= true @*did-flush))))
 
 (deftest double-writer-matches-jdk
   (let [rng (Random. 42)
@@ -29,8 +29,14 @@
                     (into [] (mapcat (fn [d] [d (- d)]))))
         expected (str "[" (str/join "," (map #(Double/toString %) values)) "]")
         sink (StringWriter.)
-        writer (UnsyncBufferedWriter. sink 64)]
-    (api/write-json writer values)
+        ;; Build the JSONWriter directly - api/write-json passes its output through
+        ;; clojure.java.io/writer, which would wrap this small buffer in a BufferedWriter
+        ;; and leave JSONWriter writing through its own default sized buffer.
+        buffer (UnsyncBufferedWriter. sink 64)
+        writer (JSONWriter. buffer true true true nil @#'api/default-obj-fn)]
+    (is (identical? buffer (.-w writer)))
+    (.writeObject writer values)
+    (.flush writer)
     (is (= expected (.toString sink)))))
 
 (deftest double-writer-special-values

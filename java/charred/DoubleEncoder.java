@@ -1,4 +1,5 @@
-/* Portions adapted from Equibytes, copyright (c) 2026 Rok Lenarcic (MIT; see LICENSE). */
+/* Portions adapted from Equibytes, copyright (c) 2026 Rok Lenarcic, used under the MIT
+ * License.  See the Equibytes notice in this project's LICENSE file. */
 package charred;
 
 import java.io.IOException;

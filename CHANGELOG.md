@@ -1,4 +1,10 @@
 # Charred Changelog
+## Unreleased
+ * JSON doubles are written without a temporary String using the Schubfach algorithm on JDK 19+ - output is identical to `Double/toString`.  Older JDKs fall back to `Double/toString`.
+ * JSON and CSV writers allocate less: strings are escaped straight into the output buffer, Clojure maps are written via `kvreduce`, and random access lists are written by index.  JSON writing is ~1.3-1.5x faster, CSV writing ~2x faster.
+ * The default JSON object writer writes `null` instead of throwing a NullPointerException when `->json-data` returns nil.
+ * **Behavior change** - `write-csv-rf` now buffers its output and only flushes it when the rf is finalized with `(rf result)` (which `transduce` and `write-csv` do for you).  If you drive the rf yourself with `:close-writer? false` you must call the completion arity, or the last rows will not reach your writer.  Rows still in the buffer are also lost if writing throws partway through.
+
 ## 1.044
  * Fix for issue-41 - `read-csv` on a Reader could return a corrupted last field of a row when a `\r\n` line ending straddled a buffer boundary (regression in 1.043).
 
