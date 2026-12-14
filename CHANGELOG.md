@@ -1,5 +1,5 @@
 # Charred Changelog
-## Unreleased
+## 1.050
  * JSON doubles are written without a temporary String using the Schubfach algorithm on JDK 19+ - output is identical to `Double/toString`.  Older JDKs fall back to `Double/toString`.
  * JSON and CSV writers allocate less: strings are escaped straight into the output buffer, Clojure maps are written via `kvreduce`, and random access lists are written by index.  JSON writing is ~1.3-1.5x faster, CSV writing ~2x faster.
  * The default JSON object writer writes `null` instead of throwing a NullPointerException when `->json-data` returns nil.
