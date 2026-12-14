@@ -1,8 +1,10 @@
 (ns charred.json-writer-test
   (:require [clojure.test :refer :all]
-            [charred.api :as api])
-  (:import (java.io ByteArrayOutputStream)
-           (charred JSONWriter)))
+            [charred.api :as api]
+            [clojure.string :as str])
+  (:import (java.io ByteArrayOutputStream StringWriter)
+           (java.util Random)
+           (charred CharredException JSONWriter UnsyncBufferedWriter)))
 
 (deftest json-writer-can-flush
   (let [*did-flush (atom false)
@@ -14,3 +16,25 @@
         ^JSONWriter json-writer (f oos)]
     (.flush json-writer)
     (= true @*did-flush)))
+
+(deftest double-writer-matches-jdk
+  (let [rng (Random. 42)
+        neighbors (fn [^double d] [(Math/nextDown d) d (Math/nextUp d)])
+        values (->> (concat [0.0 -0.0 0.5 -0.125 Double/MIN_NORMAL Double/MAX_VALUE]
+                            (map #(Double/longBitsToDouble %) (range 1 1024))
+                            (mapcat #(neighbors (Math/scalb 1.0 (int %))) (range -1074 1024))
+                            (mapcat #(neighbors (Double/parseDouble (str "1e" %))) (range -323 309))
+                            (repeatedly 20000 #(Double/longBitsToDouble (.nextLong rng))))
+                    (filter #(Double/isFinite %))
+                    (into [] (mapcat (fn [d] [d (- d)]))))
+        expected (str "[" (str/join "," (map #(Double/toString %) values)) "]")
+        sink (StringWriter.)
+        writer (UnsyncBufferedWriter. sink 64)]
+    (api/write-json writer values)
+    (is (= expected (.toString sink)))))
+
+(deftest double-writer-special-values
+  (are [value] (thrown? CharredException (api/write-json-str value))
+    Double/NaN Double/POSITIVE_INFINITY Double/NEGATIVE_INFINITY)
+  (is (= "[0.1,0.3333333333333333,-0.0]"
+         (api/write-json-str [(float 0.1) 1/3 -0.0]))))
