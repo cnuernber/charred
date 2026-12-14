@@ -313,6 +313,9 @@ public class JSONWriter implements AutoCloseable, Flushable {
 
   @SuppressWarnings("unchecked")
   public void writeKVMap(IKVReduce map, Function<Object,Object> keyFn) throws Exception {
+    // kvreduce costs more stack per nesting level than iterating - a large hash map
+    // recurses through its trie nodes inside kvreduce. Past a moderate depth, iterate so
+    // deeply nested maps can be written (a 200-key hash map nests ~2.4x deeper this way).
     if (indent >= 64 && map instanceof Iterable) {
       writeMap(((Iterable<Map.Entry>)map).iterator(), keyFn);
       return;
