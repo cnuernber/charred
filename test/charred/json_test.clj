@@ -345,3 +345,76 @@
          (charred/write-json-str "é \u0001/")))
   (let [s (apply str (repeat 20000 "abc"))]
     (is (= (str "\"" s "\"") (charred/write-json-str s)))))
+
+
+(deftest write-string-escape-options
+  (are [expected input opts] (= expected (apply charred/write-json-str input (apply concat opts)))
+    "\"https:\\/\\/a\\/b\"" "https://a/b" {}
+    "\"https://a/b\"" "https://a/b" {:escape-slash false}
+    "\"caf\\u00e9 \\u2028\\u2029\"" "café \u2028\u2029" {}
+    "\"café \\u2028\\u2029\"" "café \u2028\u2029" {:escape-unicode false}
+    "\"café \u2028\u2029\"" "café \u2028\u2029" {:escape-unicode false :escape-js-separators false}
+    "\"a\\nb\\tc\\rd\\be\\ff\\\\g\\\"h\\u0000\"" "a\nb\tc\rd\be\ff\\g\"h\u0000" {}
+    "\"\\n\"" "\n" {}
+    "\"abc\\n\"" "abc\n" {}
+    "\"\\nabc\"" "\nabc" {})
+  ;; Non-String CharSequence passed directly to JSONWriter.writeString
+  (let [sw (java.io.StringWriter.)
+        wf (charred/json-writer-fn {:escape-slash false})]
+    (with-open [^charred.JSONWriter jw (wf sw)]
+      (.writeString jw (StringBuilder. "plain/text"))
+      (.writeString jw (StringBuilder. "esc\"text\n")))
+    (is (= "\"plain/text\"\"esc\\\"text\\n\"" (.toString sw)))))
+
+
+(deftype CustomJsonVal [v]
+  charred/PToJSON
+  (->json-data [_] v))
+
+(defrecord TestJsonRec [a b])
+
+(deftest write-collections-numbers-and-custom-protocol
+  (let [hm (doto (java.util.HashMap.) (.put :x 1) (.put "y" 2))
+        al (java.util.ArrayList. [10 20 30])
+        ll (java.util.LinkedList. [1 2])
+        deep-map (reduce (fn [acc i] (assoc (hash-map :k1 1 :k2 2 :k3 3 :k4 4
+                                                      :k5 5 :k6 6 :k7 7 :k8 8
+                                                      :k9 9) :next acc))
+                         {:leaf true}
+                         (range 70))]
+    (is (= {:ints [0 1 9 10 99 100 -1 -9 -10 -99 -100
+                   Long/MAX_VALUE Long/MIN_VALUE (- Long/MAX_VALUE)]
+            :ratios [0.5 -0.25]
+            :empty-map {}
+            :hash-map {:x 1 :y 2}
+            :rec {:a 1 :b "two"}
+            :al [10 20 30]
+            :ll [1 2]
+            :seq [0 1 2]
+            :arr [1 2 3]
+            :custom {:k "v"}
+            :custom-nil nil}
+           (charred/read-json
+            (charred/write-json-str
+             {:ints [0 1 9 10 99 100 -1 -9 -10 -99 -100
+                     Long/MAX_VALUE Long/MIN_VALUE (- Long/MAX_VALUE)]
+              :ratios [1/2 -1/4]
+              :empty-map {}
+              :hash-map hm
+              :rec (->TestJsonRec 1 "two")
+              :al al
+              :ll ll
+              :seq (map identity (range 3))
+              :arr (long-array [1 2 3])
+              :custom (CustomJsonVal. {(CustomJsonVal. "k") "v"})
+              :custom-nil (CustomJsonVal. nil)})
+            :key-fn keyword)))
+    (is (= deep-map
+           (charred/read-json (charred/write-json-str deep-map) :key-fn keyword)))
+    (let [expected "{\n  \"a\": \n  {\n    \"b\": 1\n  },\n  \"empty\": \n  {}\n}"
+          lhm (doto (java.util.LinkedHashMap.)
+                (.put :a (doto (java.util.LinkedHashMap.) (.put :b 1)))
+                (.put :empty (java.util.LinkedHashMap.)))]
+      (is (= [expected expected]
+             [(charred/write-json-str (array-map :a {:b 1} :empty {}) :indent-str "  ")
+              (charred/write-json-str lhm :indent-str "  ")])))))

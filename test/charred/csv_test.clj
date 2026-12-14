@@ -291,3 +291,19 @@ data" :comment-char \#))))
         expected (read-csv data)]
     (dotimes [_ 10]
       (is (= expected (read-csv (java.io.StringReader. data) :bufsize bufsize))))))
+
+
+(deftest write-csv-flushing-and-numbers
+  (let [write-str (fn [rows & opts]
+                    (let [sw (java.io.StringWriter.)
+                          n (apply api/write-csv sw rows opts)]
+                      [n (.toString sw)]))]
+    (is (= [[2 "a,0,-42,9223372036854775807,-9223372036854775808\n\"x,y\",1,2,3,\"q\"\"z\"\n"]
+            [1 "\"-5\"-10\n"]
+            [1 "\"10\"0\"20\"\n"]
+            [1 "\"1\",\"2\"\n"]]
+           [(write-str [["a" 0 -42 Long/MAX_VALUE Long/MIN_VALUE]
+                        ["x,y" (int 1) (short 2) (byte 3) "q\"z"]])
+            (write-str [[-5 10]] :separator \-)
+            (write-str [[10 20]] :separator \0)
+            (write-str [[1 2]] :quote? true)]))))
